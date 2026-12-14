@@ -122,6 +122,9 @@ def is_trading_hours(current_datetime: datetime = None) -> bool:
 
     Returns:
         bool: 取引可能な時間の場合はTrue、それ以外（休日・立会時間外）の場合はFalse
+
+    Raises:
+        ValueError: 祝日取引の実施有無がJPXの一覧で確定していない祝日の場合
     """
     if current_datetime is None:
         current_datetime = datetime.now()
