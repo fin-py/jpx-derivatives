@@ -21,17 +21,17 @@ jobs:
       - name: Run Script
         id: update_script
         run: uv run python src/jpx_derivatives/sq.py
+      - name: Commit and Push  # R2 への送信に失敗しても取得した値が残るよう先に行う
+        run: |
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add .
+            git diff --staged --exit-code || git commit -m "update data" && git push
       - name: Setup Rclone
         uses: AnimMouse/setup-rclone@v1
         with:
           rclone_config: ${{ secrets.RCLONE_CONFIG }}
       - run: rclone copy data/special_quotation.parquet jpx-derivatives:jpx-derivatives-public/
       - run: rclone copy data/special_quotation_wednesday.parquet jpx-derivatives:jpx-derivatives-public/
-      - name: Commit and Push
-        run: |
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add .
-            git diff --staged --exit-code || git commit -m "update data" && git push
       - name: Check missing prices  # 取得できた値の公開を妨げないよう最後に検査する
         run: uv run python -c "from jpx_derivatives.sq import check_missing_prices_until_today as check; check()"
