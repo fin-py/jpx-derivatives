@@ -2,7 +2,7 @@ name: update-sq
 
 on:
   schedule:
-    - cron: '50 6 * * 3,5'  # 毎週水曜日と金曜日の15時50分(JST)
+    - cron: '50 7 * * 3,5'  # 毎週水曜日と金曜日の16時50分(JST)
   workflow_dispatch:
 jobs:
   update-sq:
@@ -33,3 +33,5 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add .
             git diff --staged --exit-code || git commit -m "update data" && git push
+      - name: Check missing prices  # 取得できた値の公開を妨げないよう最後に検査する
+        run: uv run python -c "from jpx_derivatives.sq import check_missing_prices_until_today as check; check()"

@@ -1,6 +1,9 @@
 import logging
 import re
 import sys
+from datetime import date, datetime
+from urllib.parse import urljoin
+from zoneinfo import ZoneInfo
 
 import duckdb
 import pandas as pd
@@ -138,9 +141,9 @@ def get_historical_sq_week() -> pd.DataFrame:
     )
 
 
-def _read_trading_day(year: int) -> pd.DataFrame:
+def _read_trading_day(url: str) -> pd.DataFrame:
     return pd.read_excel(
-        TRADING_DAY_URL.format(year=year),
+        url,
         skiprows=1,
     ).iloc[:-2, 1:]
 
@@ -199,8 +202,8 @@ def _get_wednesday_trading_day(raw_df: pd.DataFrame) -> pd.DataFrame:
 def get_trading_day() -> pd.DataFrame:
     return pd.concat(
         [
-            _get_trading_day(_read_trading_day(2025)),
-            _get_trading_day(_read_trading_day(2026)),
+            _get_trading_day(_read_trading_day(TRADING_DAY_URL.format(year=2025))),
+            _get_trading_day(_read_trading_day(TRADING_DAY_URL.format(year=2026))),
         ]
     ).reset_index(drop=True)
 
@@ -232,14 +235,14 @@ def store_historical_data() -> None:
     pq.write_table(table, data_dir / SQ_FILE)
 
 
-def get_published_years() -> list[int]:
-    """JPXのサイトに取引最終日一覧が掲載されている年を返す"""
+def get_trading_day_urls() -> list[str]:
+    """JPXのサイトに掲載されている、指数先物・オプションの取引最終日一覧のURLを返す"""
     res = requests.get(TRADING_DAY_INDEX_URL)
     res.raise_for_status()
-    years = re.findall(r"/(\d{4})_indexfutures_options_1_j\.xlsx", res.text)
-    if not years:
+    paths = re.findall(r'href="([^"]+/\d{4}_indexfutures_options_1_j\.xlsx)"', res.text)
+    if not paths:
         raise ValueError(f"取引最終日一覧が見つかりません, {TRADING_DAY_INDEX_URL}")
-    return sorted({int(year) for year in years})
+    return [urljoin(TRADING_DAY_INDEX_URL, path) for path in paths]
 
 
 def _add_contracts(file_path: str, trading_day: pd.DataFrame) -> None:
@@ -260,20 +263,44 @@ def _add_contracts(file_path: str, trading_day: pd.DataFrame) -> None:
     )
 
 
-def add_trading_days(year: int) -> None:
+def add_trading_days(url: str) -> None:
     """
-    JPXの取引最終日一覧から、指定した年の限月をSQ値なしで追加する
+    JPXの取引最終日一覧にある限月をSQ値なしで追加する
     登録済みの限月は変更しない
     """
-    raw_df = _read_trading_day(year)
+    raw_df = _read_trading_day(url)
     trading_day = _get_trading_day(raw_df)
     wednesday_trading_day = _get_wednesday_trading_day(raw_df)
     # 第2週の金曜限月は日経225オプションの限月と同じSQ日なので登録しない
     trading_day = trading_day[~trading_day["ContractMonth"].str.endswith("-W2")]
 
-    logger.info(f"{year}年の未登録の限月を追加します")
+    logger.info(f"未登録の限月を追加します, {url}")
     _add_contracts(str(data_dir / SQ_FILE), trading_day)
     _add_contracts(str(data_dir / WEDNESDAY_SQ_FILE), wednesday_trading_day)
+
+
+def add_published_contracts() -> None:
+    """JPXのサイトに掲載されているすべての年の限月を追加する"""
+    for url in get_trading_day_urls():
+        add_trading_days(url)
+
+
+def check_missing_prices(today: date) -> None:
+    """SQ日を迎えたのにSQ値がない限月があれば例外を送出する"""
+    missing = []
+    for file_name in (SQ_FILE, WEDNESDAY_SQ_FILE):
+        missing += duckdb.execute(
+            f"SELECT ContractMonth FROM '{data_dir / file_name}'"
+            " WHERE FinalSettlementPrices IS NULL AND SpecialQuotationDay <= $1"
+            " ORDER BY SpecialQuotationDay",
+            [today],
+        ).fetchall()
+    if missing:
+        raise ValueError(f"SQ値がない限月があります: {[row[0] for row in missing]}")
+
+
+def check_missing_prices_until_today() -> None:
+    check_missing_prices(datetime.now(ZoneInfo("Asia/Tokyo")).date())
 
 
 def get_sq_data() -> tuple[int] | int:
@@ -332,12 +359,9 @@ def _update_price(
 
 def update_data() -> int:
     """
-    JPXが公開済みの年の限月を追加し、直近のSQ値を更新する
+    直近のSQ値を更新する
     https://www.jpx.co.jp/markets/derivatives/special-quotation/index.html
     """
-    for year in get_published_years():
-        add_trading_days(year)
-
     sq_date_n225, sq_n225, sq_date_n225_mini, sq_n225_mini = get_sq_data()
     logger.info(f"日経225 SQ日: {sq_date_n225}, SQ値 {sq_n225}")
     logger.info(f"日経225ミニオプション SQ日: {sq_date_n225_mini}, SQ値 {sq_n225_mini}")
