@@ -30,9 +30,6 @@ def get_data() -> pd.Series:
                 "2021-12-31",
                 "2022-01-02",
                 "2022-01-03",
-                "2023-01-01",
-                "2024-01-01",
-                "2025-01-01",
             ]
         )
     )
@@ -42,12 +39,18 @@ def get_data() -> pd.Series:
         .reset_index(drop=True)
     )
     holidays_jpx_after_2022 = pd.read_excel(
-        "https://www.jpx.co.jp/derivatives/rules/holidaytrading/nlsgeu000006hweb-att/nlsgeu000006jgee.xlsx"
+        "https://www.jpx.co.jp/derivatives/rules/holidaytrading/nlsgeu000006hweb-att/List_of_Finalized_Holiday_Trading_Days_J.xlsx"
+    )
+    # 元日は祝日取引の対象外で一覧に載らないため、一覧にある年の分を加える
+    last_year = holidays_jpx_after_2022["祝日取引の対象日"].max().year
+    new_years_days = pd.Series(
+        [pd.Timestamp(year, 1, 1) for year in range(2023, last_year + 1)]
     )
     return (
         pd.concat(
             [
                 holidays_jpx_2020_2022,
+                new_years_days,
                 pd.to_datetime(
                     holidays_jpx_after_2022.groupby("実施有無")
                     .get_group("実施しない")
