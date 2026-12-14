@@ -1,9 +1,9 @@
 import datetime
 from io import StringIO
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pytest
-import pytz
 
 # テスト対象のクラスをインポート
 from jpx_derivatives.check_maturity import maturity_info_class
@@ -62,7 +62,7 @@ class TestMaturityInfoClass:
         # LastTradingDayの時間設定を確認（2024-11-05以前）
         early_date = instance.sq_data[
             instance.sq_data["LastTradingDay"]
-            < datetime.datetime(2024, 11, 5, tzinfo=pytz.timezone("Asia/Tokyo"))
+            < datetime.datetime(2024, 11, 5, tzinfo=ZoneInfo("Asia/Tokyo"))
         ]
         assert early_date["LastTradingDay"].iloc[0].hour == 15
         assert early_date["LastTradingDay"].iloc[0].minute == 15
@@ -70,7 +70,7 @@ class TestMaturityInfoClass:
         # LastTradingDayの時間設定を確認（2024-11-05以降）
         late_date = instance.sq_data[
             instance.sq_data["LastTradingDay"]
-            > datetime.datetime(2024, 11, 5, tzinfo=pytz.timezone("Asia/Tokyo"))
+            > datetime.datetime(2024, 11, 5, tzinfo=ZoneInfo("Asia/Tokyo"))
         ]
         assert late_date["LastTradingDay"].iloc[0].hour == 15
         assert late_date["LastTradingDay"].iloc[0].minute == 45
