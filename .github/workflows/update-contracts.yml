@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 concurrency:  # 同時に動くと push が拒否され、取得した値が失われるため
   group: update-data
+  queue: max  # 既定では待機が 1 つに限られ、古い待機が取り消されて値が欠けるため
 jobs:
   update-contracts:
     name: python
