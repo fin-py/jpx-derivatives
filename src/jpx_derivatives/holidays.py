@@ -44,8 +44,8 @@ def get_data() -> tuple[pd.Series, pd.Series]:
     holidays_jpx_after_2022 = pd.read_excel(
         "https://www.jpx.co.jp/derivatives/rules/holidaytrading/nlsgeu000006hweb-att/List_of_Finalized_Holiday_Trading_Days_J.xlsx"
     )
+    listed_days = pd.to_datetime(holidays_jpx_after_2022["祝日取引の対象日"])
     # 元日は祝日取引の対象外で一覧に載らないため、祝日データにある年の分を加える
-    listed_until = holidays_jpx_after_2022["祝日取引の対象日"].max()
     years = range(2023, holidays_jp.max().year + 1)
     new_years_days = pd.Series([pd.Timestamp(year, 1, 1) for year in years])
     year_end_holidays = pd.Series(
@@ -57,7 +57,12 @@ def get_data() -> tuple[pd.Series, pd.Series]:
     )
     candidates = pd.concat([holidays_jp, year_end_holidays])
     unfinalized = (
-        candidates[(candidates > listed_until) & ~candidates.isin(new_years_days)]
+        candidates[
+            (candidates >= listed_days.min())
+            & (candidates.dt.weekday < 5)
+            & ~candidates.isin(listed_days)
+            & ~candidates.isin(new_years_days)
+        ]
         .drop_duplicates()
         .sort_values()
         .reset_index(drop=True)

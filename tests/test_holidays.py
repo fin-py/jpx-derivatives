@@ -143,3 +143,11 @@ class TestUnfinalizedHolidays:
         (saved_until_october / "unfinalized_holidays.parquet").unlink()
 
         assert is_holiday("2026-01-02") is True
+
+    def test_holiday_missing_from_list_is_unfinalized(self, holiday_sources):
+        """確定済みの期間の途中でも、一覧に載っていない平日の祝日は未確定とする"""
+        holidays.pd.read_csv().loc[len(holidays.pd.read_csv())] = "2026-04-20"
+
+        _, unfinalized = holidays.get_data()
+
+        assert pd.Timestamp("2026-04-20") in unfinalized.to_list()
