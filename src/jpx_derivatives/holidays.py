@@ -59,7 +59,7 @@ def get_data() -> tuple[pd.Series, pd.Series]:
     unfinalized = (
         candidates[
             (candidates >= listed_days.min())
-            & (candidates.dt.weekday < 5)
+            & (candidates.dt.day_of_week < 5)
             & ~candidates.isin(listed_days)
             & ~candidates.isin(new_years_days)
         ]
