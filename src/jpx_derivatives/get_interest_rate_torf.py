@@ -116,12 +116,12 @@ def output_interest_rate_parquet(
     if os.path.exists(file_path):
         result = duckdb.sql(
             f"SELECT InterestRate1M FROM '{file_path}' WHERE date = '{target_date}'"
-        ).fetchone()
+        ).fetchall()
     else:
-        result = None
+        result = []
 
-    if result is not None:
-        interest_rate_latest = result[0]
+    if result:
+        interest_rate_latest = result[0][0]
         is_interest_rate_exist = interest_rate_latest is not None
     else:
         interest_rate_latest = None
