@@ -1,5 +1,9 @@
 import logging
+import re
 import sys
+from datetime import date, datetime
+from urllib.parse import urljoin
+from zoneinfo import ZoneInfo
 
 import duckdb
 import pandas as pd
@@ -15,7 +19,11 @@ logger_name = setup_logging(__file__)
 logger = logging.getLogger(logger_name)
 
 TRADING_DAY_URL = "https://www.jpx.co.jp/derivatives/rules/last-trading-day/tvdivq0000004gz8-att/{year}_indexfutures_options_1_j.xlsx"
-FRIDAY = 4
+TRADING_DAY_INDEX_URL = (
+    "https://www.jpx.co.jp/derivatives/rules/last-trading-day/index.html"
+)
+SQ_FILE = "special_quotation.parquet"
+WEDNESDAY_SQ_FILE = "special_quotation_wednesday.parquet"
 holidays = pd.read_parquet(data_dir / "holidays.parquet").loc[:, "Date"].to_list()
 
 
@@ -133,11 +141,23 @@ def get_historical_sq_week() -> pd.DataFrame:
     )
 
 
-def _get_trading_day(url: str) -> pd.DataFrame:
-    raw_df = pd.read_excel(
+def _read_trading_day(url: str) -> pd.DataFrame:
+    return pd.read_excel(
         url,
         skiprows=1,
     ).iloc[:-2, 1:]
+
+
+def _parse_contract_day(contract: pd.Series) -> pd.DataFrame:
+    """「YYYY年M月D日限」を年・月・日の列に分ける"""
+    ymd = contract.str.extract(r"^(\d+)年(\d+)月(\d+)日限$")
+    unknown = contract[ymd.isna().any(axis=1)].to_list()
+    if unknown:
+        raise ValueError(f"限月取引の表記を解釈できません: {unknown}")
+    return ymd.astype(int)
+
+
+def _get_trading_day(raw_df: pd.DataFrame) -> pd.DataFrame:
     option = raw_df.groupby("商品").get_group("日経225オプション")
     contract_month_option_ = pd.to_datetime(option.loc[:, "限月取引"])
     contract_month_option = pd.DataFrame(
@@ -151,13 +171,9 @@ def _get_trading_day(url: str) -> pd.DataFrame:
         }
     )
     mini_option = raw_df.groupby("商品").get_group("日経225ミニオプション（金曜）")
-    ymd = mini_option.loc[:, "限月取引"].str.extract(r"^(\d+)年(\d+)月(\d+)日限$")
-    unknown = mini_option.loc[ymd.isna().any(axis=1), "限月取引"].to_list()
-    if unknown:
-        raise ValueError(f"限月取引の表記を解釈できません: {unknown}")
-    contract_month_mini_option = ymd.astype(int).apply(
-        lambda x: f"{x[0]}-{x[1]:02}-W{(x[2] - 1) // 7 + 1}", axis=1
-    )
+    contract_month_mini_option = _parse_contract_day(
+        mini_option.loc[:, "限月取引"]
+    ).apply(lambda x: f"{x[0]}-{x[1]:02}-W{(x[2] - 1) // 7 + 1}", axis=1)
     trading_day_mini_option = pd.DataFrame(
         {
             "ContractMonth": contract_month_mini_option,
@@ -170,11 +186,24 @@ def _get_trading_day(url: str) -> pd.DataFrame:
     )
 
 
+def _get_wednesday_trading_day(raw_df: pd.DataFrame) -> pd.DataFrame:
+    option = raw_df.groupby("商品").get_group("日経225ミニオプション（水曜）")
+    return pd.DataFrame(
+        {
+            "ContractMonth": _parse_contract_day(option.loc[:, "限月取引"]).apply(
+                lambda x: f"{x[0]}-{x[1]:02}-{x[2]:02}", axis=1
+            ),
+            "SpecialQuotationDay": pd.to_datetime(option.loc[:, "権利行使日"]),
+            "LastTradingDay": pd.to_datetime(option.loc[:, "取引最終日"]),
+        }
+    )
+
+
 def get_trading_day() -> pd.DataFrame:
     return pd.concat(
         [
-            _get_trading_day(TRADING_DAY_URL.format(year=2025)),
-            _get_trading_day(TRADING_DAY_URL.format(year=2026)),
+            _get_trading_day(_read_trading_day(TRADING_DAY_URL.format(year=2025))),
+            _get_trading_day(_read_trading_day(TRADING_DAY_URL.format(year=2026))),
         ]
     ).reset_index(drop=True)
 
@@ -203,24 +232,25 @@ def store_historical_data() -> None:
             ),
         }
     )
-    pq.write_table(table, data_dir / "special_quotation.parquet")
+    pq.write_table(table, data_dir / SQ_FILE)
 
 
-def add_trading_days(year: int) -> None:
-    """
-    JPXの取引最終日一覧から、指定した年の限月をSQ値なしで追加する
-    登録済みの限月は変更しない
-    https://www.jpx.co.jp/derivatives/rules/last-trading-day/index.html
-    """
-    file_path = str(data_dir / "special_quotation.parquet")
-    trading_day = _get_trading_day(TRADING_DAY_URL.format(year=year))
-    # 第2週の金曜限月は日経225オプションの限月と同じSQ日なので登録しない
-    trading_day = trading_day[~trading_day["ContractMonth"].str.endswith("-W2")]
+def get_trading_day_urls() -> list[str]:
+    """JPXのサイトに掲載されている、指数先物・オプションの取引最終日一覧のURLを返す"""
+    res = requests.get(TRADING_DAY_INDEX_URL)
+    res.raise_for_status()
+    paths = re.findall(r'href="([^"]+/\d{4}_indexfutures_options_1_j\.xlsx)"', res.text)
+    if not paths:
+        raise ValueError(f"取引最終日一覧が見つかりません, {TRADING_DAY_INDEX_URL}")
+    return [urljoin(TRADING_DAY_INDEX_URL, path) for path in paths]
+
+
+def _add_contracts(file_path: str, trading_day: pd.DataFrame) -> None:
+    """未登録の限月をSQ値なしで追加する"""
     rows = [
         (row.ContractMonth, row.SpecialQuotationDay.date(), row.LastTradingDay.date())
         for row in trading_day.itertuples()
     ]
-
     con = duckdb.connect(database=":memory:")
     con.execute(f"CREATE TABLE special_quotation AS SELECT * FROM '{file_path}'")
     con.executemany(
@@ -228,10 +258,49 @@ def add_trading_days(year: int) -> None:
         " WHERE $1 NOT IN (SELECT ContractMonth FROM special_quotation)",
         rows,
     )
-    logger.info(f"{year}年の限月を追加し、{file_path} に書き込みます")
     con.execute(
         f"COPY (SELECT * FROM special_quotation ORDER BY ContractMonth) TO '{file_path}'"
     )
+
+
+def add_trading_days(url: str) -> None:
+    """
+    JPXの取引最終日一覧にある限月をSQ値なしで追加する
+    登録済みの限月は変更しない
+    """
+    raw_df = _read_trading_day(url)
+    trading_day = _get_trading_day(raw_df)
+    wednesday_trading_day = _get_wednesday_trading_day(raw_df)
+    # 第2週の金曜限月は日経225オプションの限月と同じSQ日なので登録しない
+    trading_day = trading_day[~trading_day["ContractMonth"].str.endswith("-W2")]
+
+    logger.info(f"未登録の限月を追加します, {url}")
+    _add_contracts(str(data_dir / SQ_FILE), trading_day)
+    _add_contracts(str(data_dir / WEDNESDAY_SQ_FILE), wednesday_trading_day)
+
+
+def add_published_contracts() -> None:
+    """JPXのサイトに掲載されているすべての年の限月を追加する"""
+    for url in get_trading_day_urls():
+        add_trading_days(url)
+
+
+def check_missing_prices(today: date) -> None:
+    """SQ日を迎えたのにSQ値がない限月があれば例外を送出する"""
+    missing = []
+    for file_name in (SQ_FILE, WEDNESDAY_SQ_FILE):
+        missing += duckdb.execute(
+            f"SELECT ContractMonth FROM '{data_dir / file_name}'"
+            " WHERE FinalSettlementPrices IS NULL AND SpecialQuotationDay <= $1"
+            " ORDER BY SpecialQuotationDay",
+            [today],
+        ).fetchall()
+    if missing:
+        raise ValueError(f"SQ値がない限月があります: {[row[0] for row in missing]}")
+
+
+def check_missing_prices_until_today() -> None:
+    check_missing_prices(datetime.now(ZoneInfo("Asia/Tokyo")).date())
 
 
 def get_sq_data() -> tuple[int] | int:
@@ -276,10 +345,12 @@ def get_sq_data() -> tuple[int] | int:
     return sq_date_n225, sq_n225, sq_date_n225_mini, sq_n225_mini
 
 
-def _update_price(con: duckdb.DuckDBPyConnection, sq_date: str, price: float) -> bool:
+def _update_price(
+    con: duckdb.DuckDBPyConnection, table: str, sq_date: str, price: float
+) -> bool:
     """SQ日が一致する行のSQ値を更新し、該当する行があったかを返す"""
     updated = con.execute(
-        "UPDATE special_quotation SET FinalSettlementPrices = $1"
+        f"UPDATE {table} SET FinalSettlementPrices = $1"
         " WHERE SpecialQuotationDay = $2 RETURNING ContractMonth",
         [price, sq_date],
     ).fetchall()
@@ -288,35 +359,34 @@ def _update_price(con: duckdb.DuckDBPyConnection, sq_date: str, price: float) ->
 
 def update_data() -> int:
     """
-    SQ値を更新する
+    直近のSQ値を更新する
     https://www.jpx.co.jp/markets/derivatives/special-quotation/index.html
     """
-    file_path = str(data_dir / "special_quotation.parquet")
     sq_date_n225, sq_n225, sq_date_n225_mini, sq_n225_mini = get_sq_data()
-
     logger.info(f"日経225 SQ日: {sq_date_n225}, SQ値 {sq_n225}")
     logger.info(f"日経225ミニオプション SQ日: {sq_date_n225_mini}, SQ値 {sq_n225_mini}")
 
+    files = {
+        "friday": str(data_dir / SQ_FILE),
+        "wednesday": str(data_dir / WEDNESDAY_SQ_FILE),
+    }
     con = duckdb.connect(database=":memory:")
-    con.execute(f"CREATE TABLE special_quotation AS SELECT * FROM '{file_path}'")
-    last_sq_day = con.execute(
-        "SELECT max(SpecialQuotationDay) FROM special_quotation"
-    ).fetchall()[0][0]
+    for table, file_path in files.items():
+        con.execute(f"CREATE TABLE {table} AS SELECT * FROM '{file_path}'")
 
-    missing_row = (
-        "のSQ日に該当する限月がありません。"
-        "add_trading_days(年) で限月を追加してください, SQ日: "
-    )
-    if not _update_price(con, sq_date_n225, sq_n225):
-        raise ValueError(f"日経225{missing_row}{sq_date_n225}")
-    if not _update_price(con, sq_date_n225_mini, sq_n225_mini):
-        mini_day = pd.Timestamp(sq_date_n225_mini)
-        if mini_day.weekday() == FRIDAY or mini_day.date() > last_sq_day:
-            raise ValueError(f"日経225ミニオプション{missing_row}{sq_date_n225_mini}")
-        logger.info(f"水曜限月は対象外のため更新しません, SQ日: {sq_date_n225_mini}")
+    if not _update_price(con, "friday", sq_date_n225, sq_n225):
+        raise ValueError(f"日経225に該当する限月がありません, SQ日: {sq_date_n225}")
+    # JPXのページは金曜限月と水曜限月を区別しないため、SQ日がある方の表を更新する
+    if not any(
+        _update_price(con, table, sq_date_n225_mini, sq_n225_mini) for table in files
+    ):
+        raise ValueError(
+            f"日経225ミニオプションに該当する限月がありません, SQ日: {sq_date_n225_mini}"
+        )
 
-    logger.info(f"{file_path} に書き込みます")
-    con.execute(f"COPY (SELECT * FROM special_quotation) TO '{file_path}'")
+    for table, file_path in files.items():
+        logger.info(f"{file_path} に書き込みます")
+        con.execute(f"COPY (SELECT * FROM {table}) TO '{file_path}'")
     return 0
 
 

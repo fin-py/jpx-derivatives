@@ -51,9 +51,10 @@ class maturity_info_class:
         渡されたdtの第[nth_contract_month]限月の最終取引日時とSQ日を返す。
         dt: 基準日時
         nth_contract_month: 2の場合第2限月を返す、マイナスも可
-        contract_frequency: "monthly" / "weekly"
+        contract_frequency: "monthly" / "weekly" / "weekly_wednesday"
+        weekly_wednesdayの場合、sq_dataには水曜限月の表を渡す
         return: lasttradingday, sqdate, contractmonth
-        contractmonthは "2025-03", "2025-03-W5" など
+        contractmonthは "2025-03", "2025-03-W5"、水曜限月は "2026-12-16" など
         """
         # timezoneがなければ付与
         if dt.tzinfo is None:
@@ -67,9 +68,9 @@ class maturity_info_class:
         #    raise ValueError(f"dt={self.sq_data['LastTradingDay'].min()}以降のみ対応")
         if dt > self.sq_data["LastTradingDay"].max():
             raise ValueError(f"dt={self.sq_data['LastTradingDay'].max()}以前のみ対応")
-        if contract_frequency not in ["monthly", "weekly"]:
+        if contract_frequency not in ["monthly", "weekly", "weekly_wednesday"]:
             raise ValueError(
-                "contract_frequencyは'monthly' / 'weekly'のみ指定してください。"
+                "contract_frequencyは'monthly' / 'weekly' / 'weekly_wednesday'のみ指定してください。"
             )
 
         # monthly / weekly のフィルタ
@@ -77,6 +78,8 @@ class maturity_info_class:
             sq_data = self.sq_data[
                 ~self.sq_data["ContractMonth"].str.contains("W")
             ].copy()
+        elif contract_frequency == "weekly_wednesday":
+            sq_data = self.sq_data.copy()
         else:
             # weeklyの場合は全て対象
             sq_data = self.sq_data.copy()

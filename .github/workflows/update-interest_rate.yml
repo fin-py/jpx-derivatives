@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: '0 23 * * 0-4'  # 平日8:00(JST)
   workflow_dispatch:
+concurrency:  # 同時に動くと push が拒否され、取得した値が失われるため
+  group: update-data
+  queue: max  # 既定では待機が 1 つに限られ、古い待機が取り消されて値が欠けるため
 jobs:
   update-sq:
     name: python
@@ -12,6 +15,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main  # 待機中や再実行の前に push されたデータを含めるため
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:

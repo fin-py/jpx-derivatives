@@ -2,15 +2,21 @@ name: update-sq
 
 on:
   schedule:
-    - cron: '50 6 * * 5'  # 毎週金曜日の15時50分(JST)
+    - cron: '50 7 * * 3-6'  # 水曜日から土曜日の16時50分(JST)、失敗しても次の値に替わる前に取り直すため毎日
   workflow_dispatch:
+concurrency:  # 同時に動くと push が拒否され、取得した値が失われるため
+  group: update-data
+  queue: max  # 既定では待機が 1 つに限られ、古い待機が取り消されて値が欠けるため
 jobs:
   update-sq:
     name: python
+    if: github.ref == 'refs/heads/main'  # 他のブランチの古いデータで公開データを上書きしないため
     runs-on: ubuntu-26.04
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main  # 待機中や再実行の前に push されたデータを含めるため
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
@@ -20,14 +26,17 @@ jobs:
       - name: Run Script
         id: update_script
         run: uv run python src/jpx_derivatives/sq.py
-      - name: Setup Rclone
-        uses: AnimMouse/setup-rclone@v1
-        with:
-          rclone_config: ${{ secrets.RCLONE_CONFIG }}
-      - run: rclone copy data/special_quotation.parquet jpx-derivatives:jpx-derivatives-public/
-      - name: Commit and Push
+      - name: Commit and Push  # R2 への送信に失敗しても取得した値が残るよう先に行う
         run: |
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add .
             git diff --staged --exit-code || git commit -m "update data" && git push
+      - name: Setup Rclone
+        uses: AnimMouse/setup-rclone@v1
+        with:
+          rclone_config: ${{ secrets.RCLONE_CONFIG }}
+      - run: rclone copy data/special_quotation.parquet jpx-derivatives:jpx-derivatives-public/
+      - run: rclone copy data/special_quotation_wednesday.parquet jpx-derivatives:jpx-derivatives-public/
+      - name: Check missing prices  # 取得できた値の公開を妨げないよう最後に検査する
+        run: uv run python -c "from jpx_derivatives.sq import check_missing_prices_until_today as check; check()"
