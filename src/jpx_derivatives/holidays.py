@@ -6,7 +6,10 @@ import pandas as pd
 from jpx_derivatives.config import data_dir
 
 
-def get_data() -> pd.Series:
+def get_data() -> pd.DataFrame:
+    """
+    休業日（Date）と、JPXの一覧で確定している最終日（ListedUntil）を取得する
+    """
     holidays_jp = pd.to_datetime(
         pd.read_csv(
             "https://raw.githubusercontent.com/holiday-jp/holiday_jp/refs/heads/master/holidays.yml",
@@ -42,11 +45,11 @@ def get_data() -> pd.Series:
         "https://www.jpx.co.jp/derivatives/rules/holidaytrading/nlsgeu000006hweb-att/List_of_Finalized_Holiday_Trading_Days_J.xlsx"
     )
     # 元日は祝日取引の対象外で一覧に載らないため、一覧にある年の分を加える
-    last_year = holidays_jpx_after_2022["祝日取引の対象日"].max().year
+    listed_until = holidays_jpx_after_2022["祝日取引の対象日"].max()
     new_years_days = pd.Series(
-        [pd.Timestamp(year, 1, 1) for year in range(2023, last_year + 1)]
+        [pd.Timestamp(year, 1, 1) for year in range(2023, listed_until.year + 1)]
     )
-    return (
+    holidays = (
         pd.concat(
             [
                 holidays_jpx_2020_2022,
@@ -60,6 +63,14 @@ def get_data() -> pd.Series:
         )
         .sort_values()
         .reset_index(drop=True)
+    )
+    return pd.DataFrame({"Date": holidays, "ListedUntil": listed_until})
+
+
+def _is_listed(holidays_df: pd.DataFrame, target_date: date) -> bool:
+    return (
+        "ListedUntil" in holidays_df
+        and target_date <= holidays_df["ListedUntil"].max().date()
     )
 
 
@@ -76,6 +87,9 @@ def is_holiday(target_date: date | datetime | str | None = None) -> bool:
         以下の場合にTrueを返します:
         - 土曜日または日曜日
         - JPX休場日（祝日、年末年始等）
+
+    Raises:
+        ValueError: 祝日取引の実施有無がJPXの一覧で確定していない日付の場合
     """
     # 引数がNoneの場合は現在の日時を使用
     if target_date is None:
@@ -97,11 +111,15 @@ def is_holiday(target_date: date | datetime | str | None = None) -> bool:
 
     holidays_df = pd.read_parquet(data_dir / "holidays.parquet")
 
-    # 対象の年がなければ祝日データを更新
-    if target_date.year not in holidays_df["Date"].dt.year.unique():
+    # 一覧で確定している期間より後なら祝日データを更新
+    if not _is_listed(holidays_df, target_date):
         save_holidays_to_parquet()
         # 再度読み込み
         holidays_df = pd.read_parquet(data_dir / "holidays.parquet")
+        if not _is_listed(holidays_df, target_date):
+            raise ValueError(
+                f"{target_date}の祝日取引の実施有無はJPXの一覧で確定していません"
+            )
 
     # 休日一覧と照合
     return target_date in holidays_df["Date"].dt.date.values
@@ -109,8 +127,7 @@ def is_holiday(target_date: date | datetime | str | None = None) -> bool:
 
 def save_holidays_to_parquet():
     """休日の一覧をparquetファイルに保存する"""
-    holidays = pd.DataFrame(get_data(), columns=["Date"])
-    holidays.to_parquet(data_dir / "holidays.parquet")
+    get_data().to_parquet(data_dir / "holidays.parquet")
 
 
 if __name__ == "__main__":

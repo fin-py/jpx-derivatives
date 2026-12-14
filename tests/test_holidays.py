@@ -66,14 +66,14 @@ def holiday_sources(monkeypatch):
 
 def test_get_data_includes_new_years_day_of_every_listed_year(holiday_sources):
     """一覧に載らない元日を、一覧にあるすべての年について休業日に含める"""
-    days = {f"{day:%Y-%m-%d}" for day in holidays.get_data()}
+    days = {f"{day:%Y-%m-%d}" for day in holidays.get_data()["Date"]}
 
     assert {"2025-01-01", "2026-01-01"} <= days
 
 
 def test_get_data_excludes_holiday_trading_days(holiday_sources):
     """祝日取引を実施しない日だけを休業日に含める"""
-    days = {f"{day:%Y-%m-%d}" for day in holidays.get_data()}
+    days = {f"{day:%Y-%m-%d}" for day in holidays.get_data()["Date"]}
 
     assert {"2025-12-31", "2026-01-02"} <= days
     assert not {"2025-11-03", "2026-11-03"} & days
@@ -94,3 +94,52 @@ def test_get_data_excludes_holiday_trading_days(holiday_sources):
 def test_is_holiday_2026(target_date, expected):
     """登録済みのデータで2026年以降の休日を判定できる"""
     assert is_holiday(target_date) == expected
+
+
+class TestRefresh:
+    """一覧で確定している期間を過ぎた日付の扱い"""
+
+    @pytest.fixture
+    def saved_until_october(self, holiday_sources, tmp_path, monkeypatch):
+        """2026-10-12まで確定していた時点のデータ。取得元は2026-11-03まで確定している"""
+        monkeypatch.setattr(holidays, "data_dir", tmp_path)
+        path = tmp_path / "holidays.parquet"
+        pd.DataFrame(
+            {
+                "Date": [pd.Timestamp("2026-01-01")],
+                "ListedUntil": [pd.Timestamp("2026-10-12")],
+            }
+        ).to_parquet(path)
+        return path
+
+    def test_refreshes_within_registered_year(self, saved_until_october):
+        """同じ年のデータがあっても、確定済みの期間より後なら再取得する"""
+        assert is_holiday("2026-11-02") is False
+
+        saved = pd.read_parquet(saved_until_october)
+        assert saved["ListedUntil"].max() == pd.Timestamp("2026-11-03")
+
+    def test_does_not_refresh_within_listed_period(
+        self, saved_until_october, monkeypatch
+    ):
+        """確定済みの期間なら再取得しない"""
+
+        def fail():
+            raise AssertionError("再取得してはならない")
+
+        monkeypatch.setattr(holidays, "save_holidays_to_parquet", fail)
+
+        assert is_holiday("2026-10-12") is False
+
+    def test_raises_when_not_finalized(self, saved_until_october):
+        """再取得しても確定していない日付は、営業日とみなさず例外を送出する"""
+        with pytest.raises(ValueError, match="2026-11-04"):
+            is_holiday("2026-11-04")
+
+    def test_refreshes_data_without_listed_period(self, saved_until_october):
+        """確定済みの期間を持たない以前の形式のデータは再取得する"""
+        pd.DataFrame({"Date": [pd.Timestamp("2026-01-01")]}).to_parquet(
+            saved_until_october
+        )
+
+        assert is_holiday("2026-01-02") is True
