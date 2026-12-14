@@ -2,11 +2,12 @@ name: update-sq
 
 on:
   schedule:
-    - cron: '50 6 * * 5'  # 毎週金曜日の15時50分(JST)
+    - cron: '50 6 * * 3,5'  # 毎週水曜日と金曜日の15時50分(JST)
   workflow_dispatch:
 jobs:
   update-sq:
     name: python
+    if: github.ref == 'refs/heads/main'  # 他のブランチの古いデータで公開データを上書きしないため
     runs-on: ubuntu-26.04
 
     steps:
@@ -25,6 +26,7 @@ jobs:
         with:
           rclone_config: ${{ secrets.RCLONE_CONFIG }}
       - run: rclone copy data/special_quotation.parquet jpx-derivatives:jpx-derivatives-public/
+      - run: rclone copy data/special_quotation_wednesday.parquet jpx-derivatives:jpx-derivatives-public/
       - name: Commit and Push
         run: |
             git config user.name "github-actions[bot]"

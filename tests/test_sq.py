@@ -3,6 +3,7 @@ from datetime import date
 import duckdb
 import pandas as pd
 import pytest
+import requests
 
 from jpx_derivatives import sq
 
@@ -59,6 +60,23 @@ def table(tmp_path, monkeypatch):
     return path
 
 
+@pytest.fixture
+def wednesday_table(table):
+    """2026年12月の限月だけを持つ水曜限月のSQの表"""
+    path = table.parent / "special_quotation_wednesday.parquet"
+    duckdb.sql(
+        "SELECT '2026-12-16' ContractMonth, DATE '2026-12-16' SpecialQuotationDay,"
+        " DATE '2026-12-15' LastTradingDay, NULL::FLOAT FinalSettlementPrices"
+    ).write_parquet(str(path))
+    return path
+
+
+@pytest.fixture
+def no_published_years(monkeypatch):
+    """取引最終日一覧からの追加を行わない"""
+    monkeypatch.setattr(sq, "get_published_years", list)
+
+
 def read_rows(path):
     return duckdb.sql(f"SELECT * FROM '{path}'").fetchall()
 
@@ -72,8 +90,8 @@ def set_sq_data(monkeypatch, n225, mini):
 
 
 class TestAddTradingDays:
-    def test_adds_friday_contracts(self, workbook, table):
-        """既存の行を残し、水曜限月を除く限月をSQ値なしで追加する"""
+    def test_adds_friday_contracts(self, workbook, table, wednesday_table):
+        """既存の行を残し、水曜以外の限月をSQ値なしで追加する"""
         before = read_rows(table)
 
         sq.add_trading_days(2027)
@@ -87,30 +105,77 @@ class TestAddTradingDays:
             ("2027-12-W5", date(2027, 12, 30), date(2027, 12, 29), None),
         ]
 
-    def test_is_idempotent(self, workbook, table):
+    def test_adds_wednesday_contracts(self, workbook, table, wednesday_table):
+        """水曜限月は日付の限月名で別の表に追加する"""
+        before = read_rows(wednesday_table)
+
+        sq.add_trading_days(2027)
+
+        assert read_rows(wednesday_table) == [
+            *before,
+            ("2027-01-06", date(2027, 1, 6), date(2027, 1, 5), None),
+        ]
+
+    def test_is_idempotent(self, workbook, table, wednesday_table):
         """2回実行しても行は重複しない"""
         sq.add_trading_days(2027)
-        before = read_rows(table)
+        before = read_rows(table), read_rows(wednesday_table)
 
         sq.add_trading_days(2027)
 
-        assert read_rows(table) == before
+        assert (read_rows(table), read_rows(wednesday_table)) == before
 
-    def test_raises_on_unknown_notation(self, workbook, table):
-        """限月の表記が変わったら例外を送出し、表を変更しない"""
-        before = read_rows(table)
+    @pytest.mark.parametrize("row", [4, 6], ids=["金曜", "水曜"])
+    def test_raises_on_unknown_notation(self, workbook, table, wednesday_table, row):
+        """限月の表記が変わったら例外を送出し、どちらの表も変更しない"""
+        before = read_rows(table), read_rows(wednesday_table)
         df = pd.read_excel(workbook, header=None)
-        df.iloc[4, 2] = "2027年1月第3週限"
+        df.iloc[row, 2] = "2027年1月第3週限"
         df.to_excel(workbook, header=False, index=False)
 
         with pytest.raises(ValueError, match="2027年1月第3週限"):
             sq.add_trading_days(2027)
 
-        assert read_rows(table) == before
+        assert (read_rows(table), read_rows(wednesday_table)) == before
 
 
+class TestGetPublishedYears:
+    def set_page(self, monkeypatch, body, status=200):
+        response = requests.Response()
+        response.status_code = status
+        response._content = body.encode()
+        monkeypatch.setattr(sq.requests, "get", lambda *args, **kwargs: response)
+
+    def test_returns_years_of_index_futures_and_options(self, monkeypatch):
+        """指数先物・オプションの取引最終日一覧がある年だけを返す"""
+        self.set_page(
+            monkeypatch,
+            '<a href="/a/2027_indexfutures_options_1_j.xlsx"></a>'
+            '<a href="/a/2026_indexfutures_options_1_j.xlsx"></a>'
+            '<a href="/a/2026_indexfutures_options_2_j.xlsx"></a>'
+            '<a href="/a/2028_jgbfutures_options_1_j.xlsx"></a>',
+        )
+
+        assert sq.get_published_years() == [2026, 2027]
+
+    def test_raises_when_no_list_is_found(self, monkeypatch):
+        """一覧へのリンクがなければ、サイトの変更とみなして例外を送出する"""
+        self.set_page(monkeypatch, "<html></html>")
+
+        with pytest.raises(ValueError, match="取引最終日一覧"):
+            sq.get_published_years()
+
+    def test_raises_on_http_error(self, monkeypatch):
+        """ページを取得できなければ例外を送出する"""
+        self.set_page(monkeypatch, "", status=503)
+
+        with pytest.raises(requests.HTTPError):
+            sq.get_published_years()
+
+
+@pytest.mark.usefixtures("no_published_years")
 class TestUpdateData:
-    def test_updates_both(self, table, monkeypatch):
+    def test_updates_both(self, table, wednesday_table, monkeypatch):
         """日経225とミニオプションのSQ値を、それぞれのSQ日の行に書き込む"""
         set_sq_data(monkeypatch, ("2026/12/11", 100.5), ("2026/12/18", 200.5))
 
@@ -118,8 +183,11 @@ class TestUpdateData:
 
         assert read_price(table, "2026-12") == 100.5
         assert read_price(table, "2026-12-W3") == 200.5
+        assert read_price(wednesday_table, "2026-12-16") is None
 
-    def test_updates_friday_contract_moved_to_wednesday(self, table, monkeypatch):
+    def test_updates_friday_contract_moved_to_wednesday(
+        self, table, wednesday_table, monkeypatch
+    ):
         """SQ日が水曜に繰り上がった金曜限月も更新する"""
         set_sq_data(monkeypatch, ("2026/12/11", 100.5), ("2026/12/30", 300.5))
 
@@ -127,29 +195,43 @@ class TestUpdateData:
 
         assert read_price(table, "2027-01-W1") == 300.5
 
-    def test_ignores_wednesday_contract(self, table, monkeypatch):
-        """水曜限月のSQ値は対象外とし、日経225だけを更新する"""
+    def test_updates_wednesday_contract(self, table, wednesday_table, monkeypatch):
+        """水曜限月のSQ値は水曜限月の表だけに書き込む"""
         set_sq_data(monkeypatch, ("2026/12/11", 100.5), ("2026/12/16", 200.5))
 
         sq.update_data()
 
-        assert read_price(table, "2026-12") == 100.5
+        assert read_price(wednesday_table, "2026-12-16") == 200.5
         assert read_price(table, "2026-12-W3") is None
+
+    def test_adds_published_years_before_updating(
+        self, workbook, table, wednesday_table, monkeypatch
+    ):
+        """公開済みの年の限月を追加してからSQ値を書き込む"""
+        monkeypatch.setattr(sq, "get_published_years", lambda: [2027])
+        set_sq_data(monkeypatch, ("2027/01/08", 100.5), ("2027/01/06", 200.5))
+
+        sq.update_data()
+
+        assert read_price(table, "2027-01") == 100.5
+        assert read_price(wednesday_table, "2027-01-06") == 200.5
 
     @pytest.mark.parametrize(
         ("n225_day", "mini_day"),
         [
             pytest.param("2026/11/13", "2026/12/18", id="日経225の行がない"),
             pytest.param("2026/12/11", "2026/12/25", id="金曜限月の行がない"),
-            pytest.param("2026/12/11", "2027/01/06", id="表の期間を過ぎている"),
+            pytest.param("2026/12/11", "2026/12/23", id="水曜限月の行がない"),
         ],
     )
-    def test_raises_when_row_is_missing(self, table, monkeypatch, n225_day, mini_day):
-        """該当する行がなければ例外を送出し、表を変更しない"""
-        before = read_rows(table)
+    def test_raises_when_row_is_missing(
+        self, table, wednesday_table, monkeypatch, n225_day, mini_day
+    ):
+        """該当する行がなければ例外を送出し、どちらの表も変更しない"""
+        before = read_rows(table), read_rows(wednesday_table)
         set_sq_data(monkeypatch, (n225_day, 100.5), (mini_day, 200.5))
 
-        with pytest.raises(ValueError, match="add_trading_days"):
+        with pytest.raises(ValueError, match="該当する限月がありません"):
             sq.update_data()
 
-        assert read_rows(table) == before
+        assert (read_rows(table), read_rows(wednesday_table)) == before

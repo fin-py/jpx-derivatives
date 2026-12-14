@@ -69,7 +69,7 @@ class HttpsStaticDataProvider(StaticDataProviderBase):
         Args:
             product_count (int): 限月数
             dt (datetime.datetime, optional): 日付。指定しない場合は現在の日付を使用
-            contract_frequency (str, optional): 限月の取得頻度。デフォルトは "monthly"
+            contract_frequency (str, optional): 限月の取得頻度。"monthly" / "weekly"（金曜限月） / "weekly_wednesday"（水曜限月）。デフォルトは "monthly"
         """
         self.product_count = product_count
         self.contract_frequency = contract_frequency
@@ -80,7 +80,12 @@ class HttpsStaticDataProvider(StaticDataProviderBase):
 
     def set_data(self, base_url: str):
         self.base_url = base_url
-        self.sq_url = f"{self.base_url}/special_quotation.parquet"
+        sq_file = (
+            "special_quotation_wednesday.parquet"
+            if self.contract_frequency == "weekly_wednesday"
+            else "special_quotation.parquet"
+        )
+        self.sq_url = f"{self.base_url}/{sq_file}"
         self.interest_rate_url = f"{self.base_url}/interest_rate_torf.parquet"
         yyyymmdd = f"{self.dt:%Y-%m-%d}"
         special_quotation = duckdb.read_parquet(self.sq_url)
@@ -113,7 +118,7 @@ class HttpsStaticDataProvider(StaticDataProviderBase):
                 .limit(self.product_count + 1)
                 .df()
             )
-        elif contract_frequency == "weekly":
+        elif contract_frequency in ("weekly", "weekly_wednesday"):
             return (
                 special_quotation.filter(f"SpecialQuotationDay > '{yyyymmdd}'")
                 .order("SpecialQuotationDay")
@@ -228,7 +233,7 @@ class AutoStaticDataProvider(StaticDataProviderBase):
         Args:
             product_count (int): 限月数
             dt (datetime.datetime, optional): 日付。指定しない場合は現在の日付を使用
-            contract_frequency (str, optional): 限月の取得頻度。デフォルトは "monthly"
+            contract_frequency (str, optional): 限月の取得頻度。"monthly" / "weekly"（金曜限月） / "weekly_wednesday"（水曜限月）。デフォルトは "monthly"
         """
         self.product_count = product_count
 

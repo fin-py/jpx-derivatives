@@ -188,7 +188,7 @@ class TestMaturityInfoClass:
         # 無効なcontract_frequencyでテスト
         with pytest.raises(
             ValueError,
-            match="contract_frequencyは'monthly' / 'weekly'のみ指定してください",
+            match="contract_frequencyは'monthly' / 'weekly' / 'weekly_wednesday'のみ指定してください",
         ):
             maturity_info.get_contract_dates(dt, 1, "quarterly")
 
