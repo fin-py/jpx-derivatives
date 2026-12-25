@@ -2,7 +2,7 @@ name: update-sq
 
 on:
   schedule:
-    - cron: '50 7 * * 3-6'  # 水曜日から土曜日の16時50分(JST)、失敗しても次の値に替わる前に取り直すため毎日
+    - cron: '50 7 * * 3-6'  # 水曜日から土曜日の16時50分(JST)、失敗しても次の値に替わる前に取り直すため毎日。時刻を変えるときは sq.py の SCHEDULED_TIME も変える
   workflow_dispatch:
 concurrency:  # 同時に動くと push が拒否され、取得した値が失われるため
   group: update-data

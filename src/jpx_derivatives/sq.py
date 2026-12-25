@@ -1,7 +1,7 @@
 import logging
 import re
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from urllib.parse import urljoin
 from zoneinfo import ZoneInfo
 
@@ -24,6 +24,8 @@ TRADING_DAY_INDEX_URL = (
 )
 SQ_FILE = "special_quotation.parquet"
 WEDNESDAY_SQ_FILE = "special_quotation_wednesday.parquet"
+# update-sq.yml の定期実行の予定時刻(JST)
+SCHEDULED_TIME = timedelta(hours=16, minutes=50)
 holidays = pd.read_parquet(data_dir / "holidays.parquet").loc[:, "Date"].to_list()
 
 
@@ -300,7 +302,10 @@ def check_missing_prices(today: date) -> None:
 
 
 def check_missing_prices_until_today() -> None:
-    check_missing_prices(datetime.now(ZoneInfo("Asia/Tokyo")).date())
+    """定期実行の予定時刻を過ぎた日までの限月を検査する"""
+    # 定期実行は遅れて日付をまたぐことがあり、当日の日付で検査すると公表前の値を欠損とみなすため
+    now = datetime.now(ZoneInfo("Asia/Tokyo"))
+    check_missing_prices((now - SCHEDULED_TIME).date())
 
 
 def get_sq_data() -> tuple[int] | int:
