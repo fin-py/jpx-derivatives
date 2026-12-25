@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime
 
 import duckdb
 import pandas as pd
@@ -192,6 +192,49 @@ class TestCheckMissingPrices:
         """SQ日当日以降にSQ値がなければ、限月を示して例外を送出する"""
         with pytest.raises(ValueError, match=missing):
             sq.check_missing_prices(today)
+
+
+class TestCheckMissingPricesUntilToday:
+    @pytest.fixture
+    def set_now(self, monkeypatch):
+        def _set_now(now):
+            class FixedDatetime(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return now.astimezone(tz)
+
+            monkeypatch.setattr(sq, "datetime", FixedDatetime)
+
+        return _set_now
+
+    @pytest.mark.parametrize(
+        "now",
+        [
+            datetime(2026, 12, 15, 15, 9, tzinfo=UTC),  # SQ日の0時9分(JST)
+            datetime(2026, 12, 16, 7, 49, tzinfo=UTC),  # SQ日の16時49分(JST)
+        ],
+    )
+    def test_ignores_sq_day_before_scheduled_time(
+        self, table, wednesday_table, set_now, now
+    ):
+        """前日の実行が遅れて日付をまたいでも、予定時刻より前なら当日の限月を検査しない"""
+        set_now(now)
+
+        sq.check_missing_prices_until_today()
+
+    @pytest.mark.parametrize(
+        "now",
+        [
+            datetime(2026, 12, 16, 7, 50, tzinfo=UTC),  # SQ日の16時50分(JST)
+            datetime(2026, 12, 16, 15, 9, tzinfo=UTC),  # SQ日の翌日の0時9分(JST)
+        ],
+    )
+    def test_raises_from_scheduled_time(self, table, wednesday_table, set_now, now):
+        """SQ日の予定時刻以降にSQ値がなければ、限月を示して例外を送出する"""
+        set_now(now)
+
+        with pytest.raises(ValueError, match="2026-12-16"):
+            sq.check_missing_prices_until_today()
 
 
 class TestUpdateData:
